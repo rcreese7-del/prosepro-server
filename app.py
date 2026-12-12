@@ -2798,11 +2798,20 @@ def research(query: str, jurisdiction: str | None = None) -> dict:
         order += ["blacks", "wex", "bouvier", "nolo"]
     if forms:
         order += ["forms"]
+    statute_like = bool(re.search(
+        r"\b(statute|statutes|code|ilcs|penal code|section|§|rule\s+\d+|compiled statutes)\b",
+        query.lower()))
+    if rules or statute_like:
+        # Citation/rule/statute asks: the rule/statute text itself first,
+        # case law after — never buried under keyword-matched cases.
+        if rules:
+            order += ["rules"]
+        order += ["state", "uscode", "govinfo"]
     order += ["courtlistener", "courtlistener_web", "casemine",
               "openjurist", "highcourt"]
     if ethics:
         order += ["ethics", "bar_ethics"]
-    if rules:
+    if rules and "rules" not in order:
         order += ["rules"]
     if "jury" in jobs:
         order += ["jury"]
@@ -2816,6 +2825,7 @@ def research(query: str, jurisdiction: str | None = None) -> dict:
         order += ["wex"]
     order += ["web"]
 
+    order = list(dict.fromkeys(order))
     results: list[dict] = []
     seen: set[str] = set()
     for name in order:
@@ -2824,7 +2834,18 @@ def research(query: str, jurisdiction: str | None = None) -> dict:
                 continue
             seen.add(r["url"])
             results.append(r)
-    results = results[:_MAX_RESULTS]
+    _stop = {"the","a","an","of","to","in","for","and","or","is","what","how","does","do","under","with","on","by","at","from","that","this","it","be","are","was","were","can","i","my","me","if","when","where","which","who"}
+    _qtokens = {t for t in re.findall(r"[a-z0-9]+", query.lower()) if len(t) > 2 and t not in _stop}
+    def _relevant(r):
+        hay = " ".join(str(r.get(k, "")) for k in ("title", "snippet", "source", "citation")).lower()
+        if any(w in hay for w in ("statute", "court rules", "supreme court rules", "compiled statutes", "penal code", "u.s. code")):
+            return True
+        if not _qtokens:
+            return True
+        hits = sum(1 for t in _qtokens if t in hay)
+        return hits >= (1 if len(_qtokens) <= 3 else 2)
+    results = [r for r in results if _relevant(r)]
+    results = results[:15]
 
     return {
         "query": query,
