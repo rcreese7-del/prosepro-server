@@ -2677,9 +2677,20 @@ def search_scholarship(query: str, limit: int = 5) -> list[dict]:
     for item in ((payload or {}).get("results") or [])[:3]:
         title = item.get("display_name") or "Scholarly work"
         year = item.get("publication_year") or ""
-        doi = item.get("doi") or ""
-        link = doi or item.get("id") or "https://openalex.org"
-        out.append(_result("OpenAlex (scholarly index)", title,
+        # v1.4.3: never link openalex.org/W... work pages (they 500 in
+        # the in-app reader). DOI first, then the open-access landing
+        # page, then the primary location; drop the result if none.
+        link = item.get("doi") or ""
+        if not link:
+            for loc_key in ("best_oa_location", "primary_location"):
+                loc = item.get(loc_key) or {}
+                cand = loc.get("landing_page_url") or ""
+                if cand.startswith("http") and "openalex.org" not in cand:
+                    link = cand
+                    break
+        if not link:
+            continue
+        out.append(_result("Scholarship (OpenAlex index)", title,
                            str(year), link, ""))
     return _dedupe(out, limit)
 
@@ -2894,6 +2905,27 @@ def research(query: str, jurisdiction: str | None = None) -> dict:
             return True
         hits = sum(1 for t in _qtokens if t in hay)
         return hits >= 1
+    # v1.4.3 link hygiene: only http(s) URLs, never OpenAlex work
+    # pages (500 in-app), and GovInfo only when it is actually a
+    # statute/U.S. Code hit or strongly on-topic (frivolous keyword
+    # matches dropped).
+    def _link_ok(r):
+        u = str(r.get("url") or "")
+        if not u.startswith(("http://", "https://")):
+            return False
+        if "openalex.org/W" in u or u.rstrip("/").endswith("openalex.org"):
+            return False
+        if "govinfo.gov" in u:
+            hay = " ".join(str(r.get(k, "")) for k in
+                           ("title", "snippet", "citation")).lower()
+            statute_ask = any(w in query.lower() for w in
+                              ("statute", "u.s. code", "usc", "public law",
+                               "compiled statutes", "section"))
+            hits = sum(1 for t in _qtokens if t in hay)
+            if not statute_ask and hits < 2:
+                return False
+        return True
+    results = [r for r in results if _link_ok(r)]
     filtered = [r for r in results if _relevant(r)]
     # Never return empty when sources found anything: relevance filter
     # ranks, it does not veto a whole result set.
