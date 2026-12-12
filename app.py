@@ -846,8 +846,11 @@ def search_lii(query: str, limit: int = 3) -> list[dict]:
     Wex pages live at law.cornell.edu/wex/<term>; try the full query as a
     slug first (for short queries), then individual significant words.
     """
-    words = [w for w in re.findall(r"[a-z0-9]+", query.lower()) if w not in _STOPWORDS]
+    all_words = re.findall(r"[a-z0-9]+", query.lower())
+    words = [w for w in all_words if w not in _STOPWORDS]
     candidates: list[str] = []
+    if 1 <= len(all_words) <= 6:
+        candidates.append("_".join(all_words))
     if 1 <= len(words) <= 3:
         candidates.append("_".join(words))
     candidates += words[:3]
@@ -2704,6 +2707,37 @@ def search_arizona(query: str, limit: int = 5) -> list[dict]:
                         path_hint="/codes/arizona")
     return out[:limit]
 
+
+# ---- Concept/doctrine questions (2026-12-11) -------------------------------
+_DOCTRINES = ("fruit of the poisonous tree","exclusionary rule","inevitable discovery","independent source","attenuation doctrine","good faith exception","plain view","probable cause","reasonable suspicion","due process","equal protection","double jeopardy","speedy trial","Miranda rights","habeas corpus","res judicata","collateral estoppel","stare decisis","strict scrutiny","rational basis","qualified immunity","absolute immunity","standing to sue","statute of limitations","burden of proof","preponderance of the evidence","beyond a reasonable doubt","clear and convincing evidence")
+_CONCEPT_STOP = {"what","does","mean","means","meaning","legal","term","actually","isnt","isn","secondary","charge","charges","catch","while","penal","institution","arresting","case","dismissed","jurisdiction","chicago","illinois","the","a","an","of","in","on","to","for","and","or","is","are","how","why","when","where","which","who","if","i","my","me","do","does","did","can","could","would","should","under","about","with","from","that","this","it","be","was","were"}
+def concept_phrase(query):
+    low=query.lower()
+    m=re.search(r'["\u201c]([^"\u201d]{3,80})["\u201d]',query)
+    if m: return m.group(1).strip()
+    for d in _DOCTRINES:
+        if d.lower() in low: return d
+    return None
+def concept_terms(query):
+    phrase=concept_phrase(query)
+    if phrase: return phrase
+    words=[w for w in re.findall(r"[a-z][a-z\-']+",query.lower()) if w not in _CONCEPT_STOP and len(w)>2]
+    return " ".join(words[:6])
+def is_concept_query(query):
+    low=query.lower()
+    return bool(concept_phrase(query)) or any(k in low for k in ("what does","what is the legal","legal term","doctrine","mean?","meaning of"))
+def search_concept(query, jurisdiction=None, limit=8):
+    terms=concept_terms(query)
+    if not terms: return []
+    out=[]
+    out+=search_lii(terms,limit=2)
+    out+=search_courtlistener(f'"{terms}"',jurisdiction,limit=4)
+    out+=search_courtlistener_web(f'"{terms}"',jurisdiction,limit=3)
+    out+=_search_site(terms,"law.justia.com","Justia",limit=2)
+    out+=_search_site(terms,"law.bepress.com","Law-school repositories (bepress)",limit=2)
+    out+=search_scholarship(terms,limit=2)
+    return _dedupe(out,limit)
+
 # ---- Combined research -------------------------------------------------------
 
 def research(query: str, jurisdiction: str | None = None) -> dict:
@@ -2723,6 +2757,7 @@ def research(query: str, jurisdiction: str | None = None) -> dict:
     rules = is_rules_query(query)
     legislation = is_legislation_query(query)
     case_like = _looks_like_case_name(query)
+    concept = is_concept_query(query)
 
     jobs: dict[str, tuple] = {
         "courtlistener": (search_courtlistener, (query, jurisdiction)),
@@ -2783,6 +2818,9 @@ def research(query: str, jurisdiction: str | None = None) -> dict:
         jobs["fjc"] = (search_fjc, (query,))
     if is_scholarship_query(query):
         jobs["scholarship"] = (search_scholarship, (query,))
+    if concept:
+        jobs["concept"] = (search_concept, (query, jurisdiction))
+        jobs["scholarship"] = (search_scholarship, (concept_terms(query),))
 
     found: dict[str, list[dict]] = {name: [] for name in jobs}
     with ThreadPoolExecutor(max_workers=16) as pool:
@@ -2804,7 +2842,9 @@ def research(query: str, jurisdiction: str | None = None) -> dict:
     order: list[str] = []
     if citation:
         order += ["citation"]
-    if term:
+    if concept:
+        order += ["concept", "wex"]
+    if term and not concept:
         order += ["blacks", "wex", "bouvier", "nolo"]
     if forms:
         order += ["forms"]
@@ -2853,9 +2893,11 @@ def research(query: str, jurisdiction: str | None = None) -> dict:
         if not _qtokens:
             return True
         hits = sum(1 for t in _qtokens if t in hay)
-        return hits >= (1 if len(_qtokens) <= 3 else 3)
-    results = [r for r in results if _relevant(r)]
-    results = results[:15]
+        return hits >= 1
+    filtered = [r for r in results if _relevant(r)]
+    # Never return empty when sources found anything: relevance filter
+    # ranks, it does not veto a whole result set.
+    results = (filtered or results)[:15]
 
     return {
         "query": query,
