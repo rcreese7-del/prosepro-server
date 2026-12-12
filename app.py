@@ -1494,6 +1494,8 @@ def search_state_law(query: str, abbr: str, limit: int = 5) -> list[dict]:
         return search_california(query, limit)
     if abbr == "TX":
         return search_texas(query, limit)
+    if abbr == "AZ":
+        return search_arizona(query, limit)
     name, code_name, official_url, domain, justia_slug, lii_slug = STATES[abbr]
     out: list[dict] = []
     out += _search_site(query, domain, f"{code_name} (official)", limit=2)
@@ -1958,7 +1960,8 @@ def is_rules_query(query: str) -> bool:
         return True
     if re.search(r"\brule\s+\d+", low) and any(
         w in low for w in ("procedure", "court", "federal", "civil",
-                           "criminal", "evidence", "appellate")
+                           "criminal", "evidence", "appellate",
+                           "supreme", "bystander", "illinois", "local")
     ):
         return True
     return False
@@ -1990,6 +1993,9 @@ def search_rules(query: str, state_abbr: str | None = None, limit: int = 5) -> l
     if state_abbr == "IL":
         out += _search_site(query, "ilcourts.gov", "Illinois Supreme Court Rules",
                             limit=2, path_hint="rule")
+        out += _search_site(query, "law.justia.com",
+                            "Justia — Illinois Court Rules", limit=2,
+                            path_hint="/court-rules/illinois")
     elif state_abbr == "CA":
         out += _search_site(query, "courts.ca.gov", "California Rules of Court",
                             limit=2, path_hint="rule")
@@ -2628,6 +2634,66 @@ def search_regulations_gov(query: str, limit: int = 3) -> list[dict]:
     return out
 
 
+
+# ---- Law-school scholarship: open-access repositories (2026-12-11) ----------
+# Law universities' open repositories (bepress law reviews, SSRN public
+# abstracts, university law-library guides) plus OpenAlex/Semantic Scholar
+# APIs (keyless, rate-limited, best-effort). Paywalled databases behind
+# university sign-ins are NOT accessed: shared credentials would breach
+# institutional licenses. Lawful routes are documented in the audit report.
+
+def is_scholarship_query(query: str) -> bool:
+    low = query.lower()
+    return any(k in low for k in (
+        "law review", "law journal", "scholarship", "academic", "article",
+        "university", "law school", "ssrn", "treatise", "commentary",
+        "secondary source", "legal research guide",
+    ))
+
+def search_scholarship(query: str, limit: int = 5) -> list[dict]:
+    out: list[dict] = []
+    out += _search_site(query, "law.bepress.com",
+                        "Law-school repositories (bepress)", limit=2)
+    out += _search_site(query, "papers.ssrn.com",
+                        "SSRN (public abstracts)", limit=1)
+    # OpenAlex keyless API (shared-IP budget; degrades silently)
+    payload = _fetch_json(
+        "https://api.openalex.org/works?"
+        + urllib.parse.urlencode({"search": query, "per-page": 3,
+                                  "filter": "type:article"}))
+    for item in ((payload or {}).get("results") or [])[:3]:
+        title = item.get("display_name") or "Scholarly work"
+        year = item.get("publication_year") or ""
+        doi = item.get("doi") or ""
+        link = doi or item.get("id") or "https://openalex.org"
+        out.append(_result("OpenAlex (scholarly index)", title,
+                           str(year), link, ""))
+    return _dedupe(out, limit)
+
+# ---- Arizona Revised Statutes: dedicated handler (2026-12-11) ---------------
+_ARS_RE = re.compile(r"(?:A\.?R\.?S\.?|Arizona Revised Statutes?)\s*(?:§|section)?\s*(\d+)-(\d+(?:\.\d+)?)", re.IGNORECASE)
+
+def search_arizona(query: str, limit: int = 5) -> list[dict]:
+    out: list[dict] = []
+    for m in _ARS_RE.finditer(query):
+        title_no, section = m.group(1), m.group(2)
+        sec_file = section.split(".")[0].zfill(5)
+        if "." in section:
+            sec_file += "-" + section.split(".")[1]
+        res = _fetch_gated_result(
+            "Arizona Revised Statutes (azleg.gov)",
+            f"https://www.azleg.gov/ars/{title_no}/{sec_file}.htm",
+            f"A.R.S. § {title_no}-{section}",
+            f"Arizona Revised Statutes § {title_no}-{section} — official text")
+        if res:
+            out.append(res)
+    out += _search_site(query, "azleg.gov",
+                        "Arizona Revised Statutes (azleg.gov)", limit=2)
+    out += _search_site(query, "law.justia.com",
+                        "Justia — Arizona Revised Statutes", limit=2,
+                        path_hint="/codes/arizona")
+    return out[:limit]
+
 # ---- Combined research -------------------------------------------------------
 
 def research(query: str, jurisdiction: str | None = None) -> dict:
@@ -2705,6 +2771,8 @@ def research(query: str, jurisdiction: str | None = None) -> dict:
         jobs["legalaid"] = (search_legalaid, (query, state))
     if is_fjc_query(query):
         jobs["fjc"] = (search_fjc, (query,))
+    if is_scholarship_query(query):
+        jobs["scholarship"] = (search_scholarship, (query,))
 
     found: dict[str, list[dict]] = {name: [] for name in jobs}
     with ThreadPoolExecutor(max_workers=16) as pool:
@@ -2740,7 +2808,7 @@ def research(query: str, jurisdiction: str | None = None) -> dict:
         order += ["jury"]
     order += ["state", "govinfo", "uscode", "ecfr", "fedreg"]
     for name in ("reggov", "legislation", "loc", "edgar", "irs", "ussc",
-                 "agencies", "fjc", "uniform", "scotus", "ag_opinions",
+                 "agencies", "fjc", "uniform", "scotus", "ag_opinions", "scholarship",
                  "legalaid"):
         if name in jobs:
             order.append(name)
