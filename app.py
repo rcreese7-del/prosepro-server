@@ -1991,11 +1991,21 @@ def search_rules(query: str, state_abbr: str | None = None, limit: int = 5) -> l
             if res:
                 out.append(res)
     if state_abbr == "IL":
-        out += _search_site(query, "ilcourts.gov", "Illinois Supreme Court Rules",
+        m = re.search(r"rule\s+(\d+)", low)
+        short = f"Illinois Supreme Court Rule {m.group(1)}" if m else query
+        out += _search_site(short, "ilcourts.gov", "Illinois Supreme Court Rules",
                             limit=2, path_hint="rule")
-        out += _search_site(query, "law.justia.com",
+        out += _search_site(short, "law.justia.com",
                             "Justia — Illinois Court Rules", limit=2,
                             path_hint="/court-rules/illinois")
+        if m:
+            res = _fetch_gated_result(
+                "Illinois Supreme Court Rules (ilcourts.gov)",
+                "https://www.illinoiscourts.gov/rules/supreme-court-rules",
+                f"Ill. S. Ct. R. {m.group(1)}",
+                f"Illinois Supreme Court Rule {m.group(1)} — official rules index")
+            if res:
+                out.insert(0, res)
     elif state_abbr == "CA":
         out += _search_site(query, "courts.ca.gov", "California Rules of Court",
                             limit=2, path_hint="rule")
@@ -2834,7 +2844,7 @@ def research(query: str, jurisdiction: str | None = None) -> dict:
                 continue
             seen.add(r["url"])
             results.append(r)
-    _stop = {"the","a","an","of","to","in","for","and","or","is","what","how","does","do","under","with","on","by","at","from","that","this","it","be","are","was","were","can","i","my","me","if","when","where","which","who"}
+    _stop = {"long","other","side","have","does","what","when","where","which","under","about","there","their","them","then","than","into","over","after","before","the","a","an","of","to","in","for","and","or","is","what","how","does","do","under","with","on","by","at","from","that","this","it","be","are","was","were","can","i","my","me","if","when","where","which","who"}
     _qtokens = {t for t in re.findall(r"[a-z0-9]+", query.lower()) if len(t) > 2 and t not in _stop}
     def _relevant(r):
         hay = " ".join(str(r.get(k, "")) for k in ("title", "snippet", "source", "citation")).lower()
@@ -2843,7 +2853,7 @@ def research(query: str, jurisdiction: str | None = None) -> dict:
         if not _qtokens:
             return True
         hits = sum(1 for t in _qtokens if t in hay)
-        return hits >= (1 if len(_qtokens) <= 3 else 2)
+        return hits >= (1 if len(_qtokens) <= 3 else 3)
     results = [r for r in results if _relevant(r)]
     results = results[:15]
 
