@@ -2916,14 +2916,24 @@ def research(query: str, jurisdiction: str | None = None) -> dict:
         if "openalex.org/W" in u or u.rstrip("/").endswith("openalex.org"):
             return False
         if "govinfo.gov" in u:
+            # GovInfo keyword matches are notoriously frivolous (a rule
+            # number matching a 1945 U.S. Reports volume). Keep only
+            # genuine U.S. Code / statute material on a federal ask.
             hay = " ".join(str(r.get(k, "")) for k in
                            ("title", "snippet", "citation")).lower()
-            statute_ask = any(w in query.lower() for w in
-                              ("statute", "u.s. code", "usc", "public law",
-                               "compiled statutes", "section"))
-            hits = sum(1 for t in _qtokens if t in hay)
-            if not statute_ask and hits < 2:
+            federal_ask = any(w in query.lower() for w in
+                              ("u.s. code", "usc", "federal statute",
+                               "public law", "united states code"))
+            code_material = any(w in hay for w in
+                                ("u.s. code", "united states code",
+                                 "statutes at large")) or "/USCODE" in u
+            if not (federal_ask and code_material):
                 return False
+        if any(d in u for d in ("merriam-webster.com", "dictionary.cambridge.org",
+                                "dictionary.com", "thefreedictionary.com")):
+            # General dictionaries are frivolous on legal queries; Wex
+            # and legal dictionaries already cover definitions.
+            return False
         return True
     results = [r for r in results if _link_ok(r)]
     filtered = [r for r in results if _relevant(r)]
